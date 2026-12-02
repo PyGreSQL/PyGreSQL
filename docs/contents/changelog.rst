@@ -1,11 +1,12 @@
 ChangeLog
 =========
 
-Version 6.3.0b1 (2026-11-26)
-----------------------------
-A beta release with many fixes that were found in a review of the whole code
-and by measuring the test coverage, particularly for client encodings other
-than UTF-8. Some changes are not backward compatible, see the first section.
+Version 6.3.0 (unreleased)
+--------------------------
+This release fixes many bugs that were found in a review of the whole code
+and by measuring the test coverage, particularly with client encodings other
+than UTF-8. Some of the fixes change behavior that existing code may rely
+on. These are listed under "Changes that may require adapting existing code".
 
 - Supported versions:
 
@@ -13,112 +14,143 @@ than UTF-8. Some changes are not backward compatible, see the first section.
     for pointing out an issue with PostgreSQL 19 in #97).
   - Removed support for Python 3.8 and 3.9. PostgreSQL 12 or newer is still
     supported.
+  - The pre-compiled wheels for Windows are built with libpq 19. They do
+    not include libpq and need a ``libpq.dll`` of PostgreSQL 19 or newer
+    on the ``PATH``.
 
 - Changes that may require adapting existing code:
 
-  - ``bytearray`` and ``memoryview`` parameters, and plain dicts passed to
-    ``query_formatted()`` without a type, now raise an error instead of
-    sending their Python representation. Wrap them with ``Bytea()``,
-    ``Json()`` or ``Hstore()``. Support for ``bytearray`` and ``memoryview``
-    is planned for version 6.4 (#153).
-  - All strings are now encoded and decoded with the client encoding, not
-    partly as UTF-8. Text that cannot be encoded, e.g. non-ASCII text with
-    SQL_ASCII, and text containing NUL characters, which was truncated
-    before, now raise an error.
-  - Table names are now always case-sensitive, also when they are
-    qualified with a schema name (#67). For instance, if there are tables
-    ``fruits`` and ``Fruits``, then ``'Fruits'`` and ``'public.Fruits'``
-    both mean ``Fruits``. Before, ``'public.Fruits'`` meant ``fruits``,
-    because names containing a dot were put into the SQL command unquoted.
-    Names are now split at dots and each part is quoted separately; a part
-    in double quotes can contain dots. The same applies to the names of
-    functions and procedures in ``callproc()``.
-  - The remaining support for tables with OIDs has been removed from the
-    ``DB`` wrapper. An ``oid`` column is now a normal column.
-  - The keyword for the values in ``Connection.inserttable()`` is now
-    ``values``, as documented, not ``data``.
   - Values wrapped with ``Bytea()`` are now sent as binary data of type
     bytea by ``query()`` and the other query methods of the connection.
-    Before, they were passed as text like plain ``bytes``, so they could be
-    used for parameters of other types or contain data escaped with
-    ``escape_bytea()``. Plain ``bytes`` are still passed as raw text.
-  - Error messages no longer end with a newline.
+    Before, they were passed as text like plain ``bytes``. So they can no
+    longer be used for parameters of other types, and data escaped with
+    ``escape_bytea()`` before wrapping it is now stored in its escaped form.
+    Wrap the unescaped data instead.
+  - ``bytearray`` and ``memoryview`` parameters now raise a ``TypeError``
+    in the ``pg`` module. Before, their Python representation like
+    ``bytearray(b'...')`` was sent as text (``pgdb`` already raised an
+    ``InterfaceError``). Wrap them with ``Bytea()``. Support for these
+    types is planned for version 6.4 (#153).
+  - Plain dicts passed to ``query_formatted()`` without a type now raise
+    an ``InterfaceError``, since they could be meant as json or hstore.
+    Before, their Python representation like ``{'a': 1}`` was sent as
+    text. Wrap them with ``Json()`` or ``Hstore()``, or pass the type.
+    The ``DB`` methods like ``insert()``, which know the column types,
+    are not affected.
+  - Text containing NUL characters, which PostgreSQL cannot store, now
+    raises a ``ValueError`` (a ``DataError`` in ``pgdb``) in queries,
+    parameters and ``inserttable()``. Before, it was silently truncated
+    at the NUL character.
+  - Table names qualified with a schema name are now case-sensitive in the
+    ``DB`` methods, like unqualified names (#67). The name is split at
+    dots and each part is quoted. Before, names containing a dot were put
+    into the SQL command unchanged, so ``'public.Fruits'`` meant the
+    table ``fruits``. It now means the table ``Fruits``. Write the parts
+    exactly as they are named in the database. Parts in double quotes,
+    like ``'public."Fruits"'``, work as before.
+  - A query that fails because the connection was lost now raises an
+    ``OperationalError``. Before, it raised a ``ProgrammingError``, and
+    further queries a ``LookupError``. ``reset()`` now raises a
+    ``ConnectError`` if it cannot reconnect. Before, this failure passed
+    silently. Code that detects lost connections should catch
+    ``OperationalError``.
+  - For asynchronous queries created with ``send_query()``, the methods
+    ``one()``, ``single()`` and their variants, getting rows by index,
+    ``len()`` and iteration now use the current result like for other
+    queries, instead of moving to the next result, which could lose rows
+    and results (#41, thanks to Justin Pryzby). ``getresult()`` and the
+    other methods returning a whole result still move to the next result.
+  - Elements of arrays and fields of records with a domain type are now
+    cast like the base type, e.g. to ``int``. Before, they were returned as
+    strings. ``DB.get_attnames()`` now returns the base type for columns
+    with a domain type.
+  - The ``DB`` methods no longer treat ``oid`` columns specially, since
+    PostgreSQL 12 and newer have no tables with OIDs. For system catalogs
+    like ``pg_class``, ``DB.get()`` now returns the OID under the key
+    ``oid`` instead of ``oid(pg_class)``.
+  - The keyword for the values in ``Connection.inserttable()`` is now
+    ``values``, as documented, not ``data`` (named so by mistake since
+    version 6.2.1).
+  - Error messages in exceptions and in the ``error`` attribute of
+    connections no longer end with a newline.
   - Deprecated ``Typecasts.dateformat()``, use ``Connection.date_format()``.
+    It will be removed in version 7.0.
 
-- Changes in both modules:
+- New features:
 
-  - A connection that cannot be established now raises the new
-    ``ConnectError``, a subclass of ``OperationalError`` and, for backward
-    compatibility, of ``InternalError``. A lost connection now always
-    raises an ``OperationalError``.
-  - Text that cannot be decoded with the client encoding is returned as
-    ``bytes``, per element in arrays and records. Names and messages are
-    decoded with backslash escapes then. PostgreSQL encodings like WIN1252
-    are now mapped to Python codecs.
-  - Objects of the ``ipaddress`` module can be passed as parameters (#43).
-    New typecast functions ``cast_inet()`` and ``cast_cidr()`` for them.
+  - Objects of the ``ipaddress`` module are now adapted as inet and cidr in
+    both modules, also as inline parameters (#43). The new typecast
+    functions ``cast_inet()`` and ``cast_cidr()`` return such objects for
+    inet and cidr values, but are not used by default.
   - Infinite intervals are returned as ``timedelta.max`` and
     ``timedelta.min`` (#132), values of the new ``oid8`` type as ``int``
     (#135).
-  - Domain types are now handled like their base types.
-  - Typecasts for composite types, domains and arrays are now built from
-    the types of their parts as looked up by OID, so that types with the
-    same name in different schemas or named like built-in types are cast
-    correctly. Looking up unknown types no longer aborts the transaction,
-    and changed typecasts also apply to arrays and fields of records.
-  - Fixed the quoting of keys and values of hstore parameters.
-  - Commands given as ``bytes`` can now be used with parameters.
-  - The documented classes ``DbTypes``, ``DbType``, ``LargeObject`` and
-    ``TypeCache`` are now exported by the ``pg`` or ``pgdb`` module.
-
-- Changes in the ``pg`` module:
-
+  - A connection that cannot be established now raises the new
+    ``ConnectError``, a subclass of ``OperationalError`` and, for backward
+    compatibility, of ``InternalError``.
   - New parameter *types* for ``prepare()`` (#76) and *keyname* for
-    ``DB.update()``, ``DB.delete()`` and ``DB.upsert()`` (#56).
-  - New methods ``encrypt_password()`` and ``change_password()`` (#139).
-  - New connection attributes ``encoding``, ``full_protocol_version`` and
-    ``hostaddr`` (#138).
-  - Binary data for parameters of type bytea is now sent in binary format
-    (#20). ``inserttable()`` now writes values wrapped with ``Bytea()`` as
+    ``DB.update()``, ``DB.delete()`` and ``DB.upsert()``, so that these can
+    be used for tables without primary key (#56), both suggested by Justin
+    Pryzby.
+  - New connection methods ``encrypt_password()`` and ``change_password()``
+    that encrypt passwords on the client (#139), and new attributes
+    ``encoding``, ``full_protocol_version`` and ``hostaddr`` (#138).
+  - ``DB.upsert()`` uses ``ON CONFLICT DO SELECT`` with PostgreSQL 19, so
+    that an existing row is returned by the same statement (#134).
+  - ``Connection.inserttable()`` writes values wrapped with ``Bytea()`` as
     bytea, so that any binary data can be inserted.
-  - ``inserttable()`` now converts values with ``str()``, not ``repr()``
-    (#120), and has been made more robust.
-  - ``DB.upsert()`` uses ``ON CONFLICT DO SELECT`` with PostgreSQL 19 (#134).
-  - ``DB.get_tables()`` now also returns partitioned tables (#136).
-  - Fixed and improved asynchronous queries (#41, thanks to Justin Pryzby).
-  - Using a connection while it is busy now raises an ``InterfaceError``
-    instead of hanging or crashing (#115).
-  - ``cancel()`` is now thread-safe and, with libpq 17, encrypted (#133).
-  - Notices can now be kept after the notice receiver has returned.
+  - ``Cursor.callproc()`` in ``pgdb`` now supports procedures (#137) and
+    names qualified with a schema name like ``'public.func'``.
+  - Plain ``bytes`` parameters are now adapted as bytea in ``pgdb`` like
+    ``Binary()`` values (#94, thanks to Justin Pryzby). In ``pg``, they are
+    still passed as text unless their type is known to be bytea.
+
+- Fixes:
+
   - Fixed SQL injections in the notification handler, ``DB.get_relations()``
     and ``DB.delete_prepared()`` (#131).
-  - Fixed adapting parameters, e.g. arrays of many types and empty hstore
-    values (#96, thanks to D'Arcy Cain for the report). Plain ``bytes``
-    are passed as raw text unless their type is known to be bytea, also
-    inline and in arrays, records and hstore values, so that text returned
-    as bytes can be written back.
-  - The ``DB`` methods now notice columns that have been added to a table.
   - Fixed many crashes and memory leaks in the C extension, e.g. in the COPY
-    methods (#95, thanks to FairyFar for the report).
-
-- Changes in the ``pgdb`` module:
-
-  - ``Cursor.callproc()`` now supports procedures (#137).
-  - Plain ``bytes`` parameters are now adapted as bytea like ``Binary()``
-    values (#94, thanks to Justin Pryzby). Before, they were quoted wrongly.
-  - Fixed quoting of values passed to ``connect()`` as keywords (#77,
+    methods, in ``inserttable()`` and with notice receivers (#95, thanks to
+    FairyFar for the report).
+  - Using a connection while one of its commands is running, e.g. from
+    another thread, now raises an ``InterfaceError`` instead of hanging or
+    crashing (#115). ``cancel()`` is now thread-safe and, with libpq 17 or
+    newer, encrypted (#133).
+  - Fixed many errors with client encodings other than UTF-8. Field names
+    and names of prepared statements, for instance, were always taken as
+    UTF-8, so that non-ASCII names raised errors. All text is now
+    converted with the client encoding. Text that cannot be decoded, e.g.
+    non-ASCII text with SQL_ASCII, is returned as ``bytes`` instead of
+    raising a ``SystemError``, also as elements of arrays and records,
+    and can be passed back as ``bytes``. Client encodings like WIN1252
+    that have other names in Python no longer raise a ``LookupError``.
+  - The ``DB`` methods like ``insert()`` no longer silently drop values for
+    columns that have been added to the table after its columns were cached.
+  - Errors of a COPY with ``putline()``, e.g. invalid data or duplicate
+    keys, are now raised by ``endcopy()``. Before, they were silently
+    discarded and no rows were inserted.
+  - Fixed adapting parameters, e.g. arrays of hstore, uuid, enum and
+    composite types, empty hstore values, which were adapted as NULL (#96,
+    thanks to D'Arcy Cain for the report), and hstore keys and values with
+    special characters.
+  - ``inserttable()`` now converts values with ``str()``, not ``repr()``
+    (#120), so that e.g. ``Decimal`` and ``UUID`` values can be inserted.
+  - Results of asynchronous queries are no longer lost when other commands
+    are run on the connection before they are fetched.
+  - Values of composite types, domains and arrays are now cast correctly
+    when types with the same name exist in different schemas or are named
+    like built-in types, and looking up an unknown type no longer aborts
+    the transaction.
+  - ``DB.get_tables()`` now also returns partitioned tables (#136).
+  - Fixed quoting of values passed to ``pgdb.connect()`` as keywords (#77,
     thanks to Zhenghua Lyu for the report).
-  - The items of ``Cursor.description`` are now typed named tuples. The type
-    objects like ``DATE`` now check the kind of type, not only its name.
 
 - Documentation and build:
 
   - Reviewed and corrected the whole documentation (#28).
-  - Modernized the code using Python 3.10 features and the Python 3.10 C API.
   - All project metadata is now in ``pyproject.toml``, building requires
-    setuptools 77 or newer. New build option ``--pedantic``.
-  - Fixed the type hints for the C extension, they are now checked with
-    mypy's stubtest.
+    setuptools 77 or newer.
+  - Fixed the type hints for the C extension.
 
 Version 6.2.3 (2026-01-25)
 --------------------------
