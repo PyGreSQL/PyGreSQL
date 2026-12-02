@@ -16,8 +16,6 @@ than UTF-8. Some changes are not backward compatible, see the first section.
 
 - Changes that may require adapting existing code:
 
-  - Plain ``bytes`` parameters are now adapted as ``bytea`` instead of text
-    (#94, thanks to Justin Pryzby). Pass ``str`` values for text columns.
   - ``bytearray`` and ``memoryview`` parameters, and plain dicts passed to
     ``query_formatted()`` without a type, now raise an error instead of
     sending their Python representation. Wrap them with ``Bytea()``,
@@ -39,8 +37,11 @@ than UTF-8. Some changes are not backward compatible, see the first section.
     ``DB`` wrapper. An ``oid`` column is now a normal column.
   - The keyword for the values in ``Connection.inserttable()`` is now
     ``values``, as documented, not ``data``.
-  - ``Bytea()`` values are now sent as parameters of type bytea, so they
-    are no longer taken as text.
+  - Values wrapped with ``Bytea()`` are now sent as binary data of type
+    bytea by ``query()`` and the other query methods of the connection.
+    Before, they were passed as text like plain ``bytes``, so they could be
+    used for parameters of other types or contain data escaped with
+    ``escape_bytea()``. Plain ``bytes`` are still passed as raw text.
   - Error messages no longer end with a newline.
   - Deprecated ``Typecasts.dateformat()``, use ``Connection.date_format()``.
 
@@ -77,8 +78,9 @@ than UTF-8. Some changes are not backward compatible, see the first section.
   - New methods ``encrypt_password()`` and ``change_password()`` (#139).
   - New connection attributes ``encoding``, ``full_protocol_version`` and
     ``hostaddr`` (#138).
-  - Binary data is now sent in binary format (#20), also by
-    ``inserttable()`` for ``Bytea()`` values.
+  - Binary data for parameters of type bytea is now sent in binary format
+    (#20). ``inserttable()`` now writes values wrapped with ``Bytea()`` as
+    bytea, so that any binary data can be inserted.
   - ``inserttable()`` now converts values with ``str()``, not ``repr()``
     (#120), and has been made more robust.
   - ``DB.upsert()`` uses ``ON CONFLICT DO SELECT`` with PostgreSQL 19 (#134).
@@ -91,9 +93,10 @@ than UTF-8. Some changes are not backward compatible, see the first section.
   - Fixed SQL injections in the notification handler, ``DB.get_relations()``
     and ``DB.delete_prepared()`` (#131).
   - Fixed adapting parameters, e.g. arrays of many types and empty hstore
-    values (#96, thanks to D'Arcy Cain for the report). Bytes for types
-    other than bytea are passed as raw text, so that text returned as bytes
-    can be written back.
+    values (#96, thanks to D'Arcy Cain for the report). Plain ``bytes``
+    are passed as raw text unless their type is known to be bytea, also
+    inline and in arrays, records and hstore values, so that text returned
+    as bytes can be written back.
   - The ``DB`` methods now notice columns that have been added to a table.
   - Fixed many crashes and memory leaks in the C extension, e.g. in the COPY
     methods (#95, thanks to FairyFar for the report).
@@ -101,6 +104,8 @@ than UTF-8. Some changes are not backward compatible, see the first section.
 - Changes in the ``pgdb`` module:
 
   - ``Cursor.callproc()`` now supports procedures (#137).
+  - Plain ``bytes`` parameters are now adapted as bytea like ``Binary()``
+    values (#94, thanks to Justin Pryzby). Before, they were quoted wrongly.
   - Fixed quoting of values passed to ``connect()`` as keywords (#77,
     thanks to Zhenghua Lyu for the report).
   - The items of ``Cursor.description`` are now typed named tuples. The type

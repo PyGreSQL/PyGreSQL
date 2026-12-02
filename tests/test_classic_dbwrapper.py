@@ -3326,12 +3326,13 @@ class TestDBClass(unittest.TestCase):
         self.create_table(
             'bytea_test', 'n smallint primary key, data bytea')
         s = b"It's all \\ kinds \x00 of\r nasty \xff stuff!\n"
+        b = pg.Bytea(s)
         for n, inline in enumerate((False, True)):
             query_formatted('insert into bytea_test values (%s, %s)',
-                            (n, s), inline=inline)
+                            (n, b), inline=inline)
             r = query_formatted(
                 'select data from bytea_test where data = %s',
-                (s,), inline=inline).getresult()
+                (b,), inline=inline).getresult()
             self.assertEqual(len(r), n + 1)
             r = r[n][0]
             if unescape:
@@ -3344,9 +3345,10 @@ class TestDBClass(unittest.TestCase):
             self.skipTest('bytea conversion is disabled')
         query_formatted = self.db.query_formatted
         data = bytes(range(256))  # including NUL and backslash
-        for value in (data, pg.Bytea(data)):
+        for value, types in ((pg.Bytea(data), None),
+                             (data, ('bytea', 'bytea'))):
             self.assertEqual(query_formatted(
-                'select %s, pg_typeof(%s)::text', (value, value)
+                'select %s, pg_typeof(%s)::text', (value, value), types
             ).getresult(), [(data, 'bytea')])
         self.assertEqual(query_formatted(
             'select %s', (b'\\x41',), ('bytea',)).getresult(), [(b'\\x41',)])
@@ -3361,7 +3363,9 @@ class TestDBClass(unittest.TestCase):
         s = b"It's all \\ kinds \x00 of\r nasty \xff stuff!\n"
         # binary data is not escaped, so it is independent of the setting
         self.assertEqual(self.db.query_formatted(
-            'select %s', (s,)).getresult(), [(s,)])
+            'select %s', (pg.Bytea(s),)).getresult(), [(s,)])
+        self.assertEqual(self.db.query_formatted(
+            'select %s', (s,), ('bytea',)).getresult(), [(s,)])
         r = self.db.insert('bytea_test', n=1, data=s)
         self.assertEqual(r['data'], s)
         self.assertEqual(self.db.get('bytea_test', 1)['data'], s)
@@ -3372,10 +3376,39 @@ class TestDBClass(unittest.TestCase):
         query_formatted = self.db.query_formatted
         data = [b'Hello, World!', b'', None, b'{a,b,c}', b'"Hi!"',
                 b"It's all \\ kinds \x00 of\r nasty \xff stuff!\n"]
+        wrapped = [None if v is None else pg.Bytea(v) for v in data]
         for inline in (False, True):
             r = query_formatted(
-                'select %s::bytea[]', (data,), inline=inline).getresult()
+                'select %s::bytea[]', (wrapped,), inline=inline).getresult()
             self.assertEqual(r, [(data,)])
+        r = query_formatted(
+            'select %s::bytea[]', (data,), ('bytea[]',)).getresult()
+        self.assertEqual(r, [(data,)])
+
+    def test_query_formatted_plain_bytes_as_text(self):
+        query_formatted = self.db.query_formatted
+        array = ['a', 'b'] if pg.get_array() else '{a,b}'
+        # plain bytes are raw text of unknown type like in query()
+        for inline in (False, True):
+            self.assertEqual(query_formatted(
+                'select ascii(%s), %s::text, %s || %s', (
+                    b'xyz', b'abc', 'x', b'yz'), inline=inline
+            ).getresult(), [(120, 'abc', 'xyz')])
+            self.assertEqual(query_formatted(
+                'select %s::text[]', ([b'a', b'b'],), inline=inline
+            ).getresult(), [(array,)])
+        self.assertEqual(self.db.query(
+            'select ascii($1)', (b'xyz',)).getresult(), [(120,)])
+        self.create_table('bytes_test', 'n smallint primary key, t text')
+        for n, inline in enumerate((False, True)):
+            query_formatted('insert into bytes_test values (%s, %s)',
+                            (n, b'abc'), inline=inline)
+            r = query_formatted(
+                'select n from bytes_test where t = %s', (b'abc',),
+                inline=inline).getresult()
+            self.assertEqual(len(r), n + 1)
+        self.assertEqual(self.db.query(
+            'select t from bytes_test').getresult(), [('abc',), ('abc',)])
 
     def test_bytearray_and_memoryview_params(self):
         query_formatted = self.db.query_formatted
@@ -5583,10 +5616,12 @@ class TestDBClassAdapter(unittest.TestCase):
     def test_guess_simple_type(self):
         f = self.adapter.guess_simple_type
         self.assertEqual(f(pg.Bytea(b'test')), 'bytea')
-        self.assertEqual(f(b'test'), 'bytea')
+        self.assertEqual(f(b'test'), 'text')  # raw text
         self.assertEqual(f('string'), 'text')
-        self.assertEqual(f([b'a', b'b']), 'bytea[]')
-        self.assertEqual(f([[[b'abc']]]), 'bytea[]')
+        self.assertEqual(f([pg.Bytea(b'a'), pg.Bytea(b'b')]), 'bytea[]')
+        self.assertEqual(f([[[pg.Bytea(b'abc')]]]), 'bytea[]')
+        self.assertEqual(f([b'a', b'b']), 'text[]')
+        self.assertEqual(f([[[b'abc']]]), 'text[]')
         self.assertEqual(f(True), 'bool')
         self.assertEqual(f(3), 'int')
         self.assertEqual(f(2.75), 'float')
@@ -5602,17 +5637,23 @@ class TestDBClassAdapter(unittest.TestCase):
         self.assertEqual(f([pg.Hstore({'k': 'v'})]), 'hstore[]')
         self.assertEqual(f([UUID(int=1)]), 'uuid[]')
         self.assertEqual(f([(1, 'a')]), 'record[]')
-        r = f(('string', True, 3, 2.75, [1], [False], b'bytes'))
+        r = f(('string', True, 3, 2.75, [1], [False], b'raw',
+               pg.Bytea(b'bin')))
         self.assertEqual(r, 'record')
         self.assertEqual(list(r.attnames.values()), [
-            'text', 'bool', 'int', 'float', 'int[]', 'bool[]', 'bytea'])
+            'text', 'bool', 'int', 'float', 'int[]', 'bool[]', 'text',
+            'bytea'])
 
     def test_guess_simple_type_of_bytes_subclass(self):
         class MyBytes(bytes):
             pass
 
+        class MyBytea(pg.Bytea):
+            pass
+
         f = self.adapter.guess_simple_type
-        self.assertEqual(f(MyBytes(b'test')), 'bytea')
+        self.assertEqual(f(MyBytes(b'test')), 'text')
+        self.assertEqual(f(MyBytea(b'test')), 'bytea')
 
     def test_simple_name_of_unknown_python_type(self):
         class Unknown:
@@ -6078,8 +6119,9 @@ class TestDBClassAdapter(unittest.TestCase):
             b'select %(x)s::text, %(y)s::int[]', values).getresult()
         self.assertEqual(r, [('a', [1, 2])])
         r = self.db.query_formatted(
-            b'select %s::text, %s', ('a', b'raw'), inline=True).getresult()
-        self.assertEqual(r, [('a', b'raw')])
+            b'select %s::text, %s, %s', ('a', b'raw', pg.Bytea(b'bin')),
+            inline=True).getresult()
+        self.assertEqual(r, [('a', 'raw', b'bin')])
 
     def test_adapt_query_untyped_with_plain_dict(self):
         format_query = self.adapter.format_query
@@ -6161,11 +6203,14 @@ class TestDBClassAdapter(unittest.TestCase):
         format_query = self.adapter.format_query
         data = b'\0\\\xff'
         # binary data for bytea parameters is passed as Bytea
-        for types in (None, ('bytea',)):
-            sql, params = format_query('%s', (data,), types)
-            self.assertEqual(sql, '$1')
-            self.assertEqual(params, [data])
-            self.assertIsInstance(params[0], pg.Bytea)
+        sql, params = format_query('%s', (data,), ('bytea',))
+        self.assertEqual(sql, '$1')
+        self.assertEqual(params, [data])
+        self.assertIsInstance(params[0], pg.Bytea)
+        # plain bytes without a type are raw text passed unchanged
+        sql, params = format_query('%s', (data,))
+        self.assertEqual(sql, '$1')
+        self.assertIs(params[0], data)
         value = pg.Bytea(data)
         sql, params = format_query('%s', (value,))
         self.assertIs(params[0], value)
@@ -6176,10 +6221,10 @@ class TestDBClassAdapter(unittest.TestCase):
         sql, params = format_query('%s', ('ab',), ('bytea',))
         self.assertEqual(params, ['\\x6162'])
         # nested binary data is adapted as text
-        sql, params = format_query('%s', ((1, data),))
+        sql, params = format_query('%s', ((1, value),))
         self.assertEqual(params, [b'(1,"\\\\x005cff")'])
         self.assertNotIsInstance(params[0], pg.Bytea)
-        sql, params = format_query('%s', (data,), inline=True)
+        sql, params = format_query('%s', (value,), inline=True)
         self.assertEqual(sql, "'\\x005cff'::bytea")
         self.assertEqual(params, [])
 
@@ -6212,12 +6257,19 @@ class TestDBClassAdapter(unittest.TestCase):
 
     def test_adapt_query_untyped_with_bytes(self):
         format_query = self.adapter.format_query
-        value = b"it's \\ \x00\xff"
+        value = b"it's \\ \xff"
         sql, params = format_query("select %s, %s", (value, [b'a', b'']))
+        self.assertEqual(sql, "select $1, $2")
+        # plain bytes are raw text passed unchanged, also in arrays
+        self.assertEqual(params, [value, b'{a,""}'])
+        self.assertIs(params[0], value)
+        value = pg.Bytea(b"it's \\ \x00\xff")
+        sql, params = format_query(
+            "select %s, %s", (value, [pg.Bytea(b'a'), pg.Bytea(b'')]))
         self.assertEqual(sql, "select $1, $2")
         # binary data is sent as binary, arrays of it as escaped text
         self.assertEqual(params, [value, b'{\\\\x61,\\\\x}'])
-        self.assertIsInstance(params[0], pg.Bytea)
+        self.assertIs(params[0], value)
         self.assertNotIsInstance(params[1], pg.Bytea)
 
     def test_adapt_query_untyped_dict(self):
@@ -6338,9 +6390,10 @@ class TestDBClassAdapter(unittest.TestCase):
 
     def test_adapt_query_inline_list_with_bytes(self):
         format_query = self.adapter.format_query
-        value = b"it's \\ \x00\xff"
+        value = pg.Bytea(b"it's \\ \x00\xff")
         sql, params = format_query(
-            "select %s, %s", (value, [b'a', b'']), inline=True)
+            "select %s, %s", (value, [pg.Bytea(b'a'), pg.Bytea(b'')]),
+            inline=True)
         self.assertEqual(
             sql, "select '\\x69742773205c2000ff'::bytea,"
             " ARRAY['\\x61'::bytea,'\\x'::bytea]")
@@ -6348,6 +6401,16 @@ class TestDBClassAdapter(unittest.TestCase):
         # the values are returned as bytes, also in untyped contexts
         self.assertEqual(self.db.query(sql).getresult(),
                          [(value, [b'a', b''])])
+        # plain bytes are raw text, put into the SQL as untyped literals
+        sql, params = format_query(
+            "select %s, %s", (b"it's", [b'a', b'']), inline=True)
+        self.assertEqual(sql, b"select 'it''s', ARRAY['a','']")
+        self.assertEqual(params, [])
+        self.assertEqual(self.db.query(sql).getresult(),
+                         [("it's", ['a', ''])])
+        # NUL bytes cannot be part of raw text
+        self.assertRaises(
+            ValueError, format_query, "select %s", (b'\x00',), inline=True)
 
     def test_adapt_query_inline_dict(self):
         format_query = self.adapter.format_query

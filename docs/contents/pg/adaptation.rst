@@ -259,17 +259,16 @@ In real world examples you will rarely have to cast your parameters like that,
 since in an INSERT statement or a WHERE clause comparing the parameter to a
 table column, the data type will be clear from the context.
 
-Byte strings (``bytes``) are adapted as binary data of the PostgreSQL type
-``bytea``, while ``str`` values are adapted as text.  If you have text that
-is already encoded as bytes, decode it to ``str`` before passing it.
-However, when the type of the parameter is known and is not ``bytea``,
-i.e. when it has been passed with the *types* parameter or the value is
-written to a table column with methods like :meth:`DB.insert`, then
-``bytes`` are regarded as raw text in the client encoding and sent
-unchanged.  This also applies to the elements of arrays and the fields of
-records, and always to the keys and values of hstore values.  This way, text
-that PyGreSQL returned as ``bytes`` because it could not be decoded can be
-written back unchanged.
+Plain byte strings (``bytes``) are regarded as raw text in the client
+encoding, like in :meth:`DB.query`, and passed unchanged as parameters of
+unknown type, so that PostgreSQL infers the type from the context.  This
+also applies to the elements of arrays and the fields of records, and to
+the keys and values of hstore values.  This way, text that PyGreSQL returned
+as ``bytes`` because it could not be decoded can be written back unchanged.
+Binary data must be wrapped with :func:`Bytea`, unless the type of the
+parameter is known to be ``bytea``, i.e. when it has been passed with the
+*types* parameter or the value is written to a ``bytea`` column with methods
+like :meth:`DB.insert`.
 
 Binary data passed as a parameter of type ``bytea`` is sent to the server
 unchanged in binary format, so it does not need to be escaped and does not
@@ -288,10 +287,9 @@ exception: they are passed to the JSON encoder (see :meth:`DB.encode_json`),
 which may be able to handle such objects.
 
 .. versionchanged:: 6.3
-    Byte strings were adapted as text in earlier versions, unless they had
-    been wrapped with :func:`Bytea`. Binary data was always sent as
-    escaped text. Objects of the types :class:`bytearray` and
-    :class:`memoryview` were adapted with ``str()``.
+    Binary data was always sent as escaped text in earlier versions.
+    Objects of the types :class:`bytearray` and :class:`memoryview` were
+    adapted with ``str()``.
 
 A ``dict`` could be meant as a value of type ``json``, ``jsonb`` or
 ``hstore``, so its type is not guessed. Wrap it with :func:`Json` or
