@@ -784,14 +784,16 @@ type of the parameters, if it cannot be derived from the context.
 
 .. versionadded:: 5.0
 
+Plain ``bytes`` are raw text in the client encoding, so binary data must
+be wrapped with this function, unless the type ``bytea`` is known, e.g. for
+``bytea`` columns in :meth:`DB.insert` or when passed with the *types*
+parameter of :meth:`DB.query_formatted`.
+
 .. versionchanged:: 6.3
-    Plain ``bytes`` parameters are now also adapted as ``bytea``, so this
-    wrapper is no longer needed for them in :meth:`DB.query_formatted`
-    and the other methods of the :class:`DB` wrapper. It is still needed
-    for binary data passed to :meth:`Connection.query` and the other
-    query methods of the connection or to :meth:`Connection.inserttable`,
-    where plain ``bytes`` are raw text. Wrapped values are now sent as
-    binary data in the query methods.
+    Wrapped values are now sent as binary data of type ``bytea`` in the
+    query methods, and written as ``bytea`` by
+    :meth:`Connection.inserttable`. Before, they were passed as text like
+    plain ``bytes`` by the query methods of the connection.
 
 .. function:: Hstore(dict)
 

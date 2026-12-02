@@ -140,7 +140,7 @@ class _SimpleTypes(dict):
 
     _type_aliases: Mapping[str, list[str | type]] = MappingProxyType({
         'bool': [bool],
-        'bytea': [Bytea, bytes],
+        'bytea': [Bytea],
         'date': ['interval', 'time', 'timetz', 'timestamp', 'timestamptz',
                  'abstime', 'reltime',  # these are very old
                  'datetime', 'timedelta',  # these do not really exist
@@ -149,7 +149,7 @@ class _SimpleTypes(dict):
         'int': ['cid', 'int2', 'int4', 'int8', 'oid', 'oid8', 'xid', int],
         'hstore': [Hstore], 'json': ['jsonb', Json], 'uuid': [UUID],
         'num': ['numeric', Decimal], 'money': [], 'record': [],
-        'text': ['bpchar', 'char', 'name', 'varchar', str]
+        'text': ['bpchar', 'char', 'name', 'varchar', bytes, str]
     })
 
     # noinspection PyMissingConstructor
@@ -824,10 +824,10 @@ class Adapter:
             return _simple_type_dict[type(value)]
         except KeyError:
             pass
-        if isinstance(value, str):
-            return 'text'
-        if isinstance(value, bytes):
+        if isinstance(value, Bytea):
             return 'bytea'
+        if isinstance(value, (bytes, str)):  # bytes are raw text
+            return 'text'
         # bool cannot be subclassed and has been found above
         if isinstance(value, int):
             return 'int'
@@ -880,10 +880,12 @@ class Adapter:
             return 'NULL'
         if isinstance(value, Literal):
             return value
-        if isinstance(value, bytes):
+        if isinstance(value, Bytea):
             value = self.db.escape_bytea(value).decode('ascii')
             value = self.db.escape_string(value)
             return f"'{value}'::bytea"
+        if isinstance(value, bytes):  # raw text in the client encoding
+            return b"'" + self.db.escape_string(value) + b"'"
         if isinstance(value, (datetime, date, time, timedelta)):
             value = str(value)
         if isinstance(value, str):
