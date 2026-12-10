@@ -1,7 +1,7 @@
 ChangeLog
 =========
 
-Version 6.3.0 (unreleased)
+Version 6.3.0 (2026-12-10)
 --------------------------
 This release fixes many bugs that were found in a review of the whole code
 and by measuring the test coverage, particularly with client encodings other
