@@ -165,7 +165,7 @@ jobs:
         # with libpq and pg_config for the build and libpq.dll for the tests
         uses: ./.github/actions/setup-postgres
       - name: Build and test the wheel
-        uses: pypa/cibuildwheel@v4.3.5
+        uses: pypa/cibuildwheel@v4.4.0
         with:
           package-dir: ${{ steps.sdist.outputs.path }}
           output-dir: wheelhouse
